@@ -316,3 +316,143 @@ Extended flow:
                                  ├─ create_engagement() or create_task()
                                  └─ log_crm_outcome()
 ```
+
+---
+
+## Section 4: 
+
+### Every AI tool you used during this assignment and what you used it for 
+
+I used an LLM to analyze NovaTech's customer engagement brief, ensuring their requirements and priorities were  fully considered before any design decisions were made. I also used it to structure my discovery questions and develop the system architecture.
+
+I used Claude Code to implement the proof-of-concept code extending the Mailsort codebase with the HubSpot CRM integration. I also used Claude Code to format and compile the proposal document produced for this assessmen
+
+
+### One specific moment where AI significantly accelerated your work — what did you ask, what did it produce, and why was it valuable?
+
+The most impactful moment was at the start of the assignment, when I framed my prompt with a specific role: "You're a well-seasoned solutions engineer who has designed and successfully rolled out solutions for data-intensive, highly regulated customers." This role framing proved especially valuable when generating the top 10 discovery questions and the risk assessment. Rather than producing generic technical questions, the model focused on what actually matters before a second customer conversation — stakeholder alignment, regulatory specifics, budget ownership, and adoption risk. The output reflected the kind of judgment a senior SE would exercise in practice, not just a checklist of technical requirements. Without that role context, the same prompt would likely have produced much shallower results.
+
+### One specific moment where AI led you astray or wasn’t helpful — what happened, and how did you recover?
+
+I won’t say the agent led me astray or wasn’t helpful but I just wanted tweak a single question and it redid some other questions that were consistent with assessment.  In the process it also consumed a lot of tokens. 
+
+Another challenge was to keep up with the output the agent was producing. It produced the proposal with few hundred lines with complex architecture diagram. Given the time constraints for this assignment I felt rushed to review everything in detail. 
+
+### How you would set up agentic workflows for a team of 4 working on this engagement day-to-day. What tools, what processes, what guardrails?
+
+#### The framing principle
+
+For this engagement specifically: **automate the tedious, gate the consequential.**
+
+NovaTech's CCO is already nervous. Any agentic workflow that touches audit logging, compliance capture logic, or data handling should require a human to explicitly approve before it merges — not because agents are unreliable, but because you need a human in the accountability chain for a regulated system. Everything else is fair game to automate aggressively.
+
+---
+
+#### Workflows worth setting up
+
+**1. PR review agent (daily, highest ROI)**
+
+Every PR gets an automated first-pass review before a human looks at it. The agent reads the diff, checks it against established patterns, and leaves inline comments.
+
+What it checks for this codebase specifically:
+- Any change to `bridge.py` that could cause `sync()` to raise — the no-raise contract is load-bearing for compliance
+- Database writes that skip `commit()` — a silent compliance hole
+- New HubSpot API calls that don't call `_raise_for_status()`
+- Tests that mock the database instead of using in-memory SQLite (Mailsort's pattern is real DB always)
+- New classification categories not added to `DEFAULT_CLIENT_FACING_FOLDERS` and not tested
+
+How: Claude Code subagent triggered via GitHub Actions on PR open/push. Reads the diff, reads the files touched, leaves a structured review comment. Does not block merge — it's advisory.
+
+Guardrail: The agent comments but never approves. Human approval is still required. It cannot merge.
+
+---
+
+**2. Test generation agent (on-demand, not automatic)**
+
+When an engineer adds a new method to `client.py` or `bridge.py`, they invoke the agent to generate a matching test file skeleton following the project's conventions — correct fixture usage, `pytest-httpx` mock pattern, in-memory DB, error path coverage.
+
+This is valuable because the testing conventions here are deliberate and non-obvious to new contributors. The agent codifies them.
+
+How: A slash command in Claude Code: `/generate-tests src/crm_bridge/client.py::create_note_engagement`. The agent reads the method, reads `tests/test_client.py` for pattern reference, and writes the test skeleton.
+
+Guardrail: Agent writes to a new file, never edits existing test files. Engineer reviews and runs before committing.
+
+---
+
+**3. Compliance diff scanner (on merge to main)**
+
+Every merge to main triggers a scan that looks specifically for changes to the audit trail. It answers one question: *did this change alter what gets written to `crm_sync_log` or when?*
+
+If yes, it posts a summary to a dedicated Slack/Teams channel that the SE Lead and CCO contact can monitor. Not a blocker — a paper trail.
+
+Why: When NovaTech's CCO eventually asks "did the system's capture behavior change between these dates," you want an answer that doesn't require `git blame` archaeology.
+
+How: GitHub Action post-merge. Agent reads the diff against `db.py`, `bridge.py`, and any migration files, produces a plain-English summary: "This merge added the `error` field to the audit log. No existing fields were removed or renamed."
+
+---
+
+**4. HubSpot API contract monitor (weekly)**
+
+HubSpot deprecates and updates APIs. The Engagements v1 endpoint is marked legacy. A weekly agent checks HubSpot's changelog and your API usage against their published deprecation notices.
+
+How: Scheduled GitHub Action, agent fetches HubSpot's developer changelog, compares against the endpoints in `client.py`, and opens a GitHub issue if a deprecation is relevant.
+
+---
+
+**5. Onboarding agent for new advisors/tenants (when multi-tenant is built)**
+
+When rolling out to a new advisory team, there's a checklist: verify Fastmail JMAP connectivity, verify HubSpot contact list is current, run bootstrap, confirm first classification pass. This is a perfect candidate for a guided agentic workflow that a non-engineer (Dana, an IT admin) can trigger.
+
+How: A CLI command (`crm-bridge onboard --advisor advisor@novatech.com`) that runs the checklist steps sequentially with checkpoints, produces a readiness report, and fails loudly with actionable errors rather than silently producing a misconfigured state.
+
+---
+
+#### What NOT to automate
+
+| Tempting automation | Why to avoid it |
+|---|---|
+| Auto-merge PRs that pass CI | Small team, regulated domain — human judgment on every merge is the right call |
+| Auto-update HubSpot contacts from email metadata | The design explicitly avoids auto-creating contacts; an agent doing this silently is worse |
+| Auto-remediate failing compliance audit rows | Any retroactive change to the audit log is a regulatory red flag |
+| Auto-deploy to NovaTech's infrastructure | Requires their IT team's explicit approval; surprising deployments kill trust |
+| LLM-assisted classification tuning without review | Model behavior changes should be deliberate and documented |
+
+---
+
+#### Team process
+
+**Daily standup integration:** Before standup, a lightweight agent queries open PRs, failing CI runs, and the previous day's CRM sync error rate from the audit log. Posts a 5-line digest to the team channel. Engineers walk into standup already knowing the system's health.
+
+**Sprint planning:** The SE Lead uses an agent to turn the sprint plan into tracked GitHub Issues with labels, estimates, and assignees. One prompt, not 45 minutes of ticket creation.
+
+**Incident response:** If NovaTech reports a compliance concern ("we think an email wasn't captured"), the first step is a structured query against `crm_sync_log`. An agent can take the advisor's email address and a date range and produce a human-readable report: what was classified, what was synced, what errored. This takes 20 minutes manually and 30 seconds with an agent.
+
+---
+
+#### Guardrails that matter for this engagement specifically
+
+**1. No agent touches compliance-path code without two human approvals.**
+Anything in `bridge.py`'s `_do_sync()`, `db.py`'s `log_sync_result()`, or any migration that modifies `crm_sync_log` requires two human reviewers. Configure this as a CODEOWNERS rule.
+
+**2. Agents operate on branches, never main.**
+No agent has push access to `main` or `production`. All agent-generated code lands on a branch and goes through the normal PR process.
+
+**3. All agent actions are logged.**
+If a Claude Code session makes changes during a review or generation task, the session output is captured and linked to the PR. When NovaTech asks "who made this decision," the answer should always be traceable to a human who reviewed and approved agent output.
+
+**4. API credentials are never in scope for agents.**
+Agents running in CI have access to test credentials only. The `HUBSPOT_ACCESS_TOKEN` for production lives in a secrets manager that CI agents cannot read. The `.env.example` pattern already establishes this; enforce it at the infrastructure level.
+
+**5. Define the human-in-the-loop threshold explicitly.**
+Write it down: *"Any change that alters what data is written to the audit log, when it is written, or who can read it requires CCO sign-off before deployment."* Agents should be configured to flag this category proactively, but the decision always stays with a person.
+
+---
+
+#### Practical starting point for the first sprint
+
+Don't set up all of this at once. In sprint 1, do two things:
+
+1. **PR review agent** — highest ROI, lowest risk, immediately improves code quality without changing any deployment process
+2. **Compliance diff scanner** — sets the right tone with NovaTech early; shows the CCO that changes to capture behavior are tracked and communicated, not silent
+
+Everything else can be added incrementally as the team builds confidence in the patterns.
